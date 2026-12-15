@@ -13,8 +13,8 @@ use num_traits::clamp;
 use crate::render::Camera;
 use crate::render::math::*;
 
-use glutin::dpi::PhysicalPosition;
-use glutin::dpi::PhysicalSize;
+type PhysicalPosition = glutin::dpi::PhysicalPosition<f64>;
+type PhysicalSize = glutin::dpi::PhysicalSize<f64>;
 
 // Defines several possible options for camera movement. Used as abstraction to stay away from window-system specific input methods
 #[derive(PartialEq, Clone, Copy)]
