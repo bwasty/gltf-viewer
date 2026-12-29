@@ -11,16 +11,25 @@ use gltf;
 use glutin;
 use glutin::{
     Api,
-    MouseScrollDelta,
-    MouseButton,
-    GlContext,
     GlRequest,
     GlProfile,
+    PossiblyCurrent,
+    WindowedContext,
+};
+use glutin::event::{
+    Event,
+    KeyboardInput,
+    MouseScrollDelta,
+    MouseButton,
     VirtualKeyCode,
     WindowEvent,
 };
-use glutin::dpi::PhysicalSize;
-use glutin::ElementState::*;
+use glutin::event::ElementState::*;
+use glutin::event_loop::{ControlFlow, EventLoop};
+use glutin::platform::run_return::EventLoopExtRunReturn;
+use glutin::window::WindowBuilder;
+
+type PhysicalSize = glutin::dpi::PhysicalSize<f64>;
 
 use image::{DynamicImage};
 use log::{error, warn, info};
@@ -54,8 +63,10 @@ pub struct GltfViewer {
     dpi_factor: f64,
 
     orbit_controls: OrbitControls,
-    events_loop: Option<glutin::EventsLoop>,
-    gl_window: Option<glutin::GlWindow>,
+    events_loop: Option<EventLoop<()>>,
+    gl_window: Option<WindowedContext<PossiblyCurrent>>,
+    // kept alive for the lifetime of the viewer when rendering headless
+    _headless_context: Option<glutin::Context<PossiblyCurrent>>,
 
     // TODO!: get rid of scene?
     root: Root,
@@ -81,48 +92,48 @@ impl GltfViewer {
     ) -> GltfViewer {
         let gl_request = GlRequest::Specific(Api::OpenGl, (3, 3));
         let gl_profile = GlProfile::Core;
-        let (events_loop, gl_window, dpi_factor, inner_size) =
+        // glutin >= 0.20 needs an event loop for headless contexts as well
+        let events_loop = EventLoop::new();
+        let (events_loop, gl_window, headless_context, dpi_factor, inner_size) =
             if headless {
-                let headless_context = glutin::HeadlessRendererBuilder::new(width, height)
+                let headless_context = glutin::ContextBuilder::new()
                     // .with_gl(gl_request)
                     // .with_gl_profile(gl_profile)
-                    .build()
+                    .build_headless(&events_loop, glutin::dpi::PhysicalSize::new(width, height))
                     .unwrap();
-                unsafe { headless_context.make_current().unwrap() }
+                let headless_context = unsafe { headless_context.make_current().unwrap() };
                 gl::load_with(|symbol| headless_context.get_proc_address(symbol) as *const _);
                 let framebuffer = Framebuffer::new(width, height);
                 framebuffer.bind();
                 unsafe { gl::Viewport(0, 0, width as i32, height as i32); }
 
-                (None, None, 1.0, PhysicalSize::new(width as f64, height as f64)) // TODO: real height (retina? (should be the same as PhysicalSize when headless?))
+                (None, None, Some(headless_context), 1.0, PhysicalSize::new(width as f64, height as f64)) // TODO: real height (retina? (should be the same as PhysicalSize when headless?))
             }
             else {
                 // glutin: initialize and configure
-                let events_loop = glutin::EventsLoop::new();
                 let window_size = glutin::dpi::LogicalSize::new(width as f64, height as f64);
 
                 // TODO?: hints for 4.1, core profile, forward compat
-                let window = glutin::WindowBuilder::new()
+                let window = WindowBuilder::new()
                         .with_title("gltf-viewer")
-                        .with_dimensions(window_size)
-                        .with_visibility(visible);
+                        .with_inner_size(window_size)
+                        .with_visible(visible);
 
                 let context = glutin::ContextBuilder::new()
                     .with_gl(gl_request)
                     .with_gl_profile(gl_profile)
                     .with_vsync(true);
-                let gl_window = glutin::GlWindow::new(window, context, &events_loop).unwrap();
+                let gl_window = context.build_windowed(window, &events_loop).unwrap();
+                let gl_window = unsafe { gl_window.make_current().unwrap() };
 
                 // Real dimensions might be much higher on High-DPI displays
-                let dpi_factor = gl_window.get_hidpi_factor();
-                let inner_size = gl_window.get_inner_size().unwrap().to_physical(dpi_factor);
-
-                unsafe { gl_window.make_current().unwrap(); }
+                let dpi_factor = gl_window.window().scale_factor();
+                let inner_size: PhysicalSize = gl_window.window().inner_size().cast();
 
                 // gl: load all OpenGL function pointers
                 gl::load_with(|symbol| gl_window.get_proc_address(symbol) as *const _);
 
-                (Some(events_loop), Some(gl_window), dpi_factor, inner_size)
+                (Some(events_loop), Some(gl_window), None, dpi_factor, inner_size)
             };
         
         let mut orbit_controls = OrbitControls::new(
@@ -162,6 +173,7 @@ impl GltfViewer {
 
             events_loop,
             gl_window,
+            _headless_context: headless_context,
 
             root,
             scene,
@@ -352,17 +364,20 @@ impl GltfViewer {
 
 #[allow(clippy::too_many_arguments)]
 fn process_events(
-    events_loop: &mut glutin::EventsLoop,
-    gl_window: &glutin::GlWindow,
+    events_loop: &mut EventLoop<()>,
+    gl_window: &WindowedContext<PossiblyCurrent>,
     mut orbit_controls: &mut OrbitControls,
     dpi_factor: &mut f64,
     size: &mut PhysicalSize) -> bool
 {
     let mut keep_running = true;
     #[allow(clippy::single_match)]
-    events_loop.poll_events(|event| {
+    // process all pending events, then return to the render loop
+    events_loop.run_return(|event, _, control_flow| {
+        *control_flow = ControlFlow::Poll;
         match event {
-            glutin::Event::WindowEvent{ event, .. } => match event {
+            Event::MainEventsCleared => *control_flow = ControlFlow::Exit,
+            Event::WindowEvent{ event, .. } => match event {
                 WindowEvent::CloseRequested => {
                     keep_running = false;
                 },
@@ -370,9 +385,9 @@ fn process_events(
                     // Log and exit?
                     panic!("WindowEvent::Destroyed, unimplemented.");
                 },
-                WindowEvent::Resized(logical) => {
-                    let ph = logical.to_physical(*dpi_factor);
-                    gl_window.resize(ph);
+                WindowEvent::Resized(physical) => {
+                    gl_window.resize(physical);
+                    let ph: PhysicalSize = physical.cast();
 
                     // This doesn't seem to be needed on macOS but linux X11, Wayland and Windows
                     // do need it.
@@ -382,8 +397,8 @@ fn process_events(
                     orbit_controls.camera.update_aspect_ratio((ph.width / ph.height) as f32);
                     orbit_controls.screen_size = ph;
                 },
-                WindowEvent::HiDpiFactorChanged(f) => {
-                    *dpi_factor = f;
+                WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
+                    *dpi_factor = scale_factor;
                 },
                 WindowEvent::DroppedFile(_path_buf) => {
                     // TODO: drag file in
@@ -409,11 +424,9 @@ fn process_events(
                     }
                 }
                 WindowEvent::CursorMoved { position, .. } => {
-                    let ph = position.to_physical(*dpi_factor);
-                    orbit_controls.handle_mouse_move(ph)
+                    orbit_controls.handle_mouse_move(position)
                 },
-                WindowEvent::MouseWheel { delta: MouseScrollDelta::PixelDelta(logical), .. } => {
-                    let ph = logical.to_physical(*dpi_factor);
+                WindowEvent::MouseWheel { delta: MouseScrollDelta::PixelDelta(ph), .. } => {
                     orbit_controls.process_mouse_scroll(ph.y as f32);
                 }
                 WindowEvent::MouseWheel { delta: MouseScrollDelta::LineDelta(_rows, lines), .. } => {
@@ -431,7 +444,7 @@ fn process_events(
     keep_running
 }
 
-fn process_input(input: glutin::KeyboardInput, controls: &mut OrbitControls) -> bool {
+fn process_input(input: KeyboardInput, controls: &mut OrbitControls) -> bool {
     let pressed = match input.state {
         Pressed => true,
         Released => false
