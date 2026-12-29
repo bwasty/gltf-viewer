@@ -223,12 +223,13 @@ bitflags! {
         const HAS_METALROUGHNESSMAP = 1 << 8;
         const HAS_OCCLUSIONMAP      = 1 << 9;
         const USE_TEX_LOD           = 1 << 10;
+        const HAS_SKINNING          = 1 << 11;
     }
 }
 
 impl ShaderFlags {
     pub fn as_strings(self) -> Vec<String> {
-        (0..15)
+        (0..16)
             .map(|i| 1u16 << i)
             .filter(|i| self.bits & i != 0)
             .map(|i| format!("{:?}", ShaderFlags::from_bits_truncate(i)))
@@ -277,6 +278,7 @@ pub struct PbrUniformLocations {
 
     pub u_AlphaBlend: i32,
     pub u_AlphaCutoff: i32,
+    pub u_UseSkinning: i32,
     // TODO!: use/remove debugging uniforms
     // debugging flags used for shader output of intermediate PBR variables
     // pub u_ScaleDiffBaseMR: i32,
@@ -342,6 +344,7 @@ impl PbrShader {
 
                 u_AlphaBlend: shader.uniform_location("u_AlphaBlend"),
                 u_AlphaCutoff: shader.uniform_location("u_AlphaCutoff"),
+                u_UseSkinning: shader.uniform_location("u_UseSkinning"),
                 // u_ScaleDiffBaseMR: shader.uniform_location("u_ScaleDiffBaseMR"),
                 // u_ScaleFGDSpec: shader.uniform_location("u_ScaleFGDSpec"),
                 // u_ScaleIBLAmbient: shader.uniform_location("u_ScaleIBLAmbient"),
@@ -360,6 +363,15 @@ impl PbrShader {
 
             shader.set_vec3(uniforms.u_AmbientLightColor, 1.0, 1.0, 1.0);
             shader.set_float(uniforms.u_AmbientLightIntensity, 0.2);
+
+            if flags.contains(ShaderFlags::HAS_SKINNING) {
+                let block_name = std::ffi::CString::new("JointMatrices").unwrap();
+                let block_index = gl::GetUniformBlockIndex(shader.id, block_name.as_ptr());
+                if block_index != gl::INVALID_INDEX {
+                    gl::UniformBlockBinding(shader.id, block_index, 0);
+                }
+                shader.set_int(uniforms.u_UseSkinning, 0);
+            }
 
             uniforms
         };

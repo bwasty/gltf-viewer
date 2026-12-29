@@ -3,25 +3,25 @@
 // #![feature(test)]
 #![allow(clippy::cast_lossless, clippy::cyclomatic_complexity)]
 
-use clap::crate_version;
 use cgmath;
 use cgmath::Deg;
+use clap::crate_version;
 
-use clap::{Arg, App, AppSettings};
+use clap::{App, AppSettings, Arg};
 
 use log::warn;
 
-use simplelog::{TermLogger, LevelFilter, ConfigBuilder as LogConfigBuilder, TerminalMode};
+use simplelog::{ConfigBuilder as LogConfigBuilder, LevelFilter, TermLogger, TerminalMode};
 
 mod utils;
 mod viewer;
-use crate::viewer::{GltfViewer, CameraOptions};
+use crate::viewer::{AnimationOptions, CameraOptions, GltfViewer};
 
-mod shader;
 mod controls;
 mod framebuffer;
-mod macros;
 mod importdata;
+mod macros;
+mod shader;
 // TODO!: adapt Source...
 // mod http_source;
 // use http_source::HttpSource;
@@ -34,7 +34,7 @@ pub fn main() {
         .setting(AppSettings::UnifiedHelpMessage)
         .setting(AppSettings::DeriveDisplayOrder)
         .before_help("glTF 2.0 viewer\n\nNavigate with the mouse (left/right click + drag, mouse wheel) \
-                    or WASD/cursor keys.")
+                    or WASD/cursor keys. Space pauses animation, N cycles animations.")
         .arg(Arg::with_name("FILE") // TODO!: re-add URL when fixed...
             .required(true)
             .takes_value(true)
@@ -104,6 +104,18 @@ pub fn main() {
             .default_value("75")
             .help("Vertical field of view ('zoom') in degrees.")
             .validator(|value| value.parse::<u32>().map(|_| ()).map_err(|err| err.to_string())))
+        .arg(Arg::with_name("ANIMATION")
+            .long("animation")
+            .takes_value(true)
+            .allow_hyphen_values(true)
+            .help("Animation index to play (starting at 0). Omit to play every animation. Pass -1 to disable animation.")
+            .validator(|value| value.parse::<i32>().map(|_| ()).map_err(|err| err.to_string())))
+        .arg(Arg::with_name("TIME")
+            .long("time")
+            .takes_value(true)
+            .default_value("0")
+            .help("Animation time in seconds used for screenshots.")
+            .validator(|value| value.parse::<f32>().map(|_| ()).map_err(|err| err.to_string())))
         .get_matches();
     let source = args.value_of("FILE").unwrap();
 
@@ -114,18 +126,29 @@ pub fn main() {
     let scene: usize = args.value_of("scene").unwrap().parse().unwrap();
 
     let camera_options = CameraOptions {
-        index: args.value_of("CAM-INDEX").map(|n| n.parse().unwrap()).unwrap(),
+        index: args
+            .value_of("CAM-INDEX")
+            .map(|n| n.parse().unwrap())
+            .unwrap(),
         position: args.value_of("CAM-POS").map(|v| parse_vec3(v).unwrap()),
         target: args.value_of("CAM-TARGET").map(|v| parse_vec3(v).unwrap()),
-        fovy: args.value_of("CAM-FOVY").map(|n| Deg(n.parse().unwrap())).unwrap(),
+        fovy: args
+            .value_of("CAM-FOVY")
+            .map(|n| Deg(n.parse().unwrap()))
+            .unwrap(),
         straight: args.is_present("straight"),
+    };
+
+    let animation_options = AnimationOptions {
+        index: args.value_of("ANIMATION").map(|n| n.parse().unwrap()),
+        time: args.value_of("TIME").map(|n| n.parse().unwrap()).unwrap(),
     };
 
     let log_level = match args.occurrences_of("verbose") {
         0 => LevelFilter::Warn,
         1 => LevelFilter::Info,
         2 => LevelFilter::Debug,
-        _ => LevelFilter::Trace
+        _ => LevelFilter::Trace,
     };
 
     let _ = TermLogger::init(
@@ -135,13 +158,20 @@ pub fn main() {
             .set_target_level(LevelFilter::Off)
             .set_thread_level(LevelFilter::Off)
             .build(),
-        TerminalMode::Stdout);
+        TerminalMode::Stdout,
+    );
 
-    let mut viewer = GltfViewer::new(source, width, height,
+    let mut viewer = GltfViewer::new(
+        source,
+        width,
+        height,
         args.is_present("headless"),
         !args.is_present("screenshot"),
         camera_options,
-        scene);
+        scene,
+        animation_options,
+        args.is_present("screenshot"),
+    );
 
     if args.is_present("screenshot") {
         let filename = args.value_of("screenshot").unwrap();
@@ -174,22 +204,28 @@ mod tests {
         println!("Primitive: {:>3}", std::mem::size_of::<render::Primitive>());
         println!("Vertex:    {:>3}", std::mem::size_of::<render::Vertex>());
         println!();
-        println!("Option<String>: {:>3}", std::mem::size_of::<Option<String>>());
+        println!(
+            "Option<String>: {:>3}",
+            std::mem::size_of::<Option<String>>()
+        );
         println!("String:         {:>3}", std::mem::size_of::<String>());
         println!("Vec<f32>:       {:>3}", std::mem::size_of::<Vec<f32>>());
-        println!("Vec<Node>:      {:>3}", std::mem::size_of::<Vec<render::Node>>());
+        println!(
+            "Vec<Node>:      {:>3}",
+            std::mem::size_of::<Vec<render::Node>>()
+        );
     }
 
-//     extern crate test;
-//     use self::test::Bencher;
-//     #[bench]
-//     fn bench_frame_timer(b: &mut Bencher) {
-//         let mut timer = FrameTimer::new("Foobar", 60);
-//         b.iter(|| {
-//             for _ in 0..60 {
-//                 timer.start();
-//                 timer.end();
-//             }
-//         })
-//     }
+    //     extern crate test;
+    //     use self::test::Bencher;
+    //     #[bench]
+    //     fn bench_frame_timer(b: &mut Bencher) {
+    //         let mut timer = FrameTimer::new("Foobar", 60);
+    //         b.iter(|| {
+    //             for _ in 0..60 {
+    //                 timer.start();
+    //                 timer.end();
+    //             }
+    //         })
+    //     }
 }

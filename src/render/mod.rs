@@ -18,3 +18,5 @@ mod texture;
 
 mod camera;
 pub use self::camera::*;
+mod animation;
+mod skin;

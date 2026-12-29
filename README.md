@@ -13,7 +13,7 @@ Rust [glTF 2.0](https://github.com/KhronosGroup/glTF) viewer, written using the 
 <img width="412" alt="SciFiHelmet" title="SciFiHelmet" src="https://user-images.githubusercontent.com/1647415/30771307-d70dbd26-a044-11e7-9ed1-b0e2ba80198c.png"><br>
 Gallery with all sample models: https://bwasty.github.io/gltf-viewer/0.3.0/
 
-Some glTF features are not yet implemented, most notably **animations**. See [#3](https://github.com/bwasty/gltf-viewer/issues/3) for details.
+Animations, skinning, and morph targets are supported. See [#3](https://github.com/bwasty/gltf-viewer/issues/3) for the remaining glTF checklist.
 
 ## Installation
 ### Binaries (Win/Linux/macOS)
@@ -52,6 +52,9 @@ OPTIONS:
         --cam-target <CAM-TARGET>    Camera target (aka center) override as comma-separated Vector3. Example:
                                      1.2,3.4,5.6
         --cam-fovy <CAM-FOVY>        Vertical field of view ('zoom') in degrees. [default: 75]
+        --animation <ANIMATION>      Animation index to play (starting at 0). Omit to play every animation.
+                                     Pass -1 to disable animation.
+        --time <TIME>                Animation time in seconds used for screenshots. [default: 0]
         --help                       Prints help information
     -V, --version                    Prints version information
 
@@ -60,6 +63,7 @@ ARGS:
 ```
 Both .gltf and .glb files are supported.
 Navigate the scene with the mouse: Rotate with left click + drag, pan with right click + drag, zoom with mouse wheel.
+If the file contains animations they play automatically. Press Space to pause or resume, and N to cycle animations.
 
 ### Example
 ```
