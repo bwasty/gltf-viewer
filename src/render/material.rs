@@ -64,7 +64,7 @@ impl Material {
             emissive_factor: g_material.emissive_factor().into(),
             emissive_texture: None,
 
-            alpha_cutoff: g_material.alpha_cutoff(),
+            alpha_cutoff: g_material.alpha_cutoff().unwrap_or(0.5),
             alpha_mode: g_material.alpha_mode(),
 
             double_sided: g_material.double_sided(),

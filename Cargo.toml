@@ -44,7 +44,7 @@ simplelog = "0.8.0"
 winapi = { version = "0.3.9", features = ["winerror", "errhandlingapi"] }
 
 [dependencies.gltf]
-version = "0.15.2"
+version = "1.4.1"
 features = ["names"]
 
 # [dependencies.mikktspace]

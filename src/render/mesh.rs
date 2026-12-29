@@ -12,8 +12,7 @@ use crate::render::{Primitive, Root};
 pub struct Mesh {
     pub index: usize, // glTF index
     pub primitives: Vec<Primitive>,
-    // TODO: weights
-    // pub weights: Vec<Rc<?>>
+    pub weights: Vec<f32>,
     #[allow(dead_code)]
     pub name: Option<String>,
 
@@ -35,14 +34,30 @@ impl Mesh {
         Mesh {
             index: g_mesh.index(),
             primitives,
+            weights: g_mesh.weights().map(|w| w.to_vec()).unwrap_or_default(),
             name: g_mesh.name().map(|s| s.into()),
             bounds,
         }
     }
 
-    pub fn draw(&self, model_matrix: &Matrix4, mvp_matrix: &Matrix4, camera_position: &Vector3) {
+    pub fn draw(
+        &self,
+        model_matrix: &Matrix4,
+        mvp_matrix: &Matrix4,
+        camera_position: &Vector3,
+        morph_weights: &[f32],
+        joint_matrices: Option<&[Matrix4]>,
+    ) {
         for primitive in &self.primitives {
-            unsafe { primitive.draw(model_matrix, mvp_matrix, camera_position) }
+            unsafe {
+                primitive.draw(
+                    model_matrix,
+                    mvp_matrix,
+                    camera_position,
+                    morph_weights,
+                    joint_matrices,
+                )
+            }
         }
     }
 }

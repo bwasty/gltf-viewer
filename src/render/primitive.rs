@@ -1,3 +1,4 @@
+use std::cell::RefCell;
 use std::mem::size_of;
 use std::os::raw::c_void;
 use std::path::Path;
@@ -14,7 +15,7 @@ use crate::render::math::*;
 use crate::render::{Material, Root};
 use crate::shader::*;
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Vertex {
     pub position: Vector3,
     pub normal: Vector3,
@@ -63,19 +64,41 @@ pub struct Primitive {
     material: Rc<Material>,
 
     pbr_shader: Rc<PbrShader>,
-    // TODO!: mode, targets
+    morph: Option<RefCell<MorphState>>,
+}
+
+struct MorphTarget {
+    positions: Vec<Vector3>,
+    normals: Vec<Vector3>,
+    tangents: Vec<Vector3>,
+}
+
+struct MorphState {
+    base_vertices: Vec<Vertex>,
+    targets: Vec<MorphTarget>,
+    applied_weights: Vec<f32>,
 }
 
 impl Primitive {
-    pub fn new(
+    fn new(
         bounds: Aabb3,
         vertices: &[Vertex],
         indices: Option<Vec<u32>>,
         mode: GLenum,
         material: Rc<Material>,
         shader: Rc<PbrShader>,
+        morph_targets: Vec<MorphTarget>,
     ) -> Primitive {
         let num_indices = indices.as_ref().map(|i| i.len()).unwrap_or(0);
+        let morph = if morph_targets.is_empty() {
+            None
+        } else {
+            Some(RefCell::new(MorphState {
+                base_vertices: vertices.to_vec(),
+                targets: morph_targets,
+                applied_weights: Vec::new(),
+            }))
+        };
         let mut prim = Primitive {
             bounds,
             num_vertices: vertices.len() as u32,
@@ -86,11 +109,19 @@ impl Primitive {
             mode,
             material,
             pbr_shader: shader,
+            morph,
         };
 
         // now that we have all the required data, set the vertex buffers and its attribute pointers.
         unsafe { prim.setup_primitive(vertices, indices) }
         prim
+    }
+
+    pub fn morph_target_count(&self) -> usize {
+        self.morph
+            .as_ref()
+            .map(|morph| morph.borrow().targets.len())
+            .unwrap_or(0)
     }
 
     pub fn from_gltf(
@@ -219,6 +250,14 @@ impl Primitive {
             );
         }
 
+        let has_skin_attrs = vertices.iter().any(|v| v.weights_0.magnitude2() > 0.0)
+            || g_primitive.get(&gltf::Semantic::Joints(0)).is_some();
+        if has_skin_attrs {
+            shader_flags |= ShaderFlags::HAS_SKINNING;
+        }
+
+        let morph_targets = load_morph_targets(&reader, vertices.len());
+
         let indices = reader
             .read_indices()
             .map(|read_indices| read_indices.into_u32().collect::<Vec<_>>());
@@ -263,11 +302,29 @@ impl Primitive {
             root.shaders.insert(shader_flags, Rc::clone(&shader));
         }
 
-        Primitive::new(bounds, &vertices, indices, mode, material, shader)
+        Primitive::new(
+            bounds,
+            &vertices,
+            indices,
+            mode,
+            material,
+            shader,
+            morph_targets,
+        )
     }
 
     /// render the mesh
-    pub unsafe fn draw(&self, model_matrix: &Matrix4, mvp_matrix: &Matrix4, camera_position: &Vector3) {
+    pub unsafe fn draw(
+        &self,
+        model_matrix: &Matrix4,
+        mvp_matrix: &Matrix4,
+        camera_position: &Vector3,
+        morph_weights: &[f32],
+        joint_matrices: Option<&[Matrix4]>,
+    ) {
+        if let Some(morph) = &self.morph {
+            self.apply_morphs(&mut morph.borrow_mut(), morph_weights);
+        }
         // TODO!: determine if shader+material already active to reduce work...
 
         if self.material.double_sided {
@@ -280,7 +337,7 @@ impl Primitive {
             gl::PointSize(10.0);
         }
 
-        self.configure_shader(model_matrix, mvp_matrix, camera_position);
+        self.configure_shader(model_matrix, mvp_matrix, camera_position, joint_matrices);
 
         // draw mesh
         gl::BindVertexArray(self.vao);
@@ -309,7 +366,46 @@ impl Primitive {
         }
     }
 
-    unsafe fn configure_shader(&self, model_matrix: &Matrix4, mvp_matrix: &Matrix4, camera_position: &Vector3) {
+    unsafe fn apply_morphs(&self, morph: &mut MorphState, weights: &[f32]) {
+        if morph.applied_weights == weights {
+            return;
+        }
+
+        let mut vertices = morph.base_vertices.clone();
+        for (target_index, target) in morph.targets.iter().enumerate() {
+            let weight = weights.get(target_index).copied().unwrap_or(0.0);
+            if weight == 0.0 {
+                continue;
+            }
+            for (i, vertex) in vertices.iter_mut().enumerate() {
+                if let Some(delta) = target.positions.get(i) {
+                    vertex.position += *delta * weight;
+                }
+                if let Some(delta) = target.normals.get(i) {
+                    vertex.normal += *delta * weight;
+                }
+                if let Some(delta) = target.tangents.get(i) {
+                    vertex.tangent.x += delta.x * weight;
+                    vertex.tangent.y += delta.y * weight;
+                    vertex.tangent.z += delta.z * weight;
+                }
+            }
+        }
+
+        gl::BindBuffer(gl::ARRAY_BUFFER, self.vbo);
+        let size = (vertices.len() * size_of::<Vertex>()) as isize;
+        let data = vertices.as_ptr() as *const c_void;
+        gl::BufferSubData(gl::ARRAY_BUFFER, 0, size, data);
+        morph.applied_weights = weights.to_vec();
+    }
+
+    unsafe fn configure_shader(
+        &self,
+        model_matrix: &Matrix4,
+        mvp_matrix: &Matrix4,
+        camera_position: &Vector3,
+        joint_matrices: Option<&[Matrix4]>,
+    ) {
         // let pbr_shader = &Rc::get_mut(&mut self.pbr_shader).unwrap();
         let mat = &self.material;
         let shader = &self.pbr_shader.shader;
@@ -320,6 +416,15 @@ impl Primitive {
         shader.set_mat4(uniforms.u_ModelMatrix, model_matrix);
         shader.set_mat4(uniforms.u_MVPMatrix, mvp_matrix);
         shader.set_vector3(uniforms.u_Camera, camera_position);
+
+        if self.pbr_shader.flags.contains(ShaderFlags::HAS_SKINNING) {
+            if let Some(matrices) = joint_matrices {
+                shader.set_int(uniforms.u_UseSkinning, 1);
+                upload_joint_matrices(matrices);
+            } else {
+                shader.set_int(uniforms.u_UseSkinning, 0);
+            }
+        }
 
         // alpha blending
         if mat.alpha_mode != gltf::material::AlphaMode::Opaque {
@@ -399,7 +504,12 @@ impl Primitive {
         gl::BindBuffer(gl::ARRAY_BUFFER, self.vbo);
         let size = (vertices.len() * size_of::<Vertex>()) as isize;
         let data = &vertices[0] as *const Vertex as *const c_void;
-        gl::BufferData(gl::ARRAY_BUFFER, size, data, gl::STATIC_DRAW);
+        let usage = if self.morph.is_some() {
+            gl::DYNAMIC_DRAW
+        } else {
+            gl::STATIC_DRAW
+        };
+        gl::BufferData(gl::ARRAY_BUFFER, size, data, usage);
 
         if let Some(ebo) = self.ebo {
             let indices = indices.unwrap();
@@ -495,4 +605,59 @@ impl Primitive {
 
         gl::BindVertexArray(0);
     }
+}
+
+fn load_morph_targets<'a, 's, F>(reader: &gltf::mesh::Reader<'a, 's, F>, vertex_count: usize) -> Vec<MorphTarget>
+where
+    F: Clone + Fn(gltf::Buffer<'a>) -> Option<&'s [u8]>,
+{
+    reader
+        .read_morph_targets()
+        .map(|(positions, normals, tangents)| MorphTarget {
+            positions: positions
+                .map(|iter| iter.map(Vector3::from).collect())
+                .unwrap_or_else(|| vec![Vector3::zero(); vertex_count]),
+            normals: normals
+                .map(|iter| iter.map(Vector3::from).collect())
+                .unwrap_or_default(),
+            tangents: tangents
+                .map(|iter| iter.map(Vector3::from).collect())
+                .unwrap_or_default(),
+        })
+        .collect()
+}
+
+unsafe fn upload_joint_matrices(matrices: &[Matrix4]) {
+    use crate::render::skin::MAX_JOINTS;
+    let mut padded = vec![Matrix4::identity(); MAX_JOINTS];
+    let count = matrices.len().min(MAX_JOINTS);
+    padded[..count].clone_from_slice(&matrices[..count]);
+
+    let mut ubo = 0;
+    // One process-wide UBO is enough: the viewer draws with a single GL context.
+    thread_local! {
+        static JOINT_UBO: std::cell::Cell<u32> = std::cell::Cell::new(0);
+    }
+    JOINT_UBO.with(|slot| {
+        if slot.get() == 0 {
+            gl::GenBuffers(1, &mut ubo);
+            slot.set(ubo);
+            let size = (MAX_JOINTS * size_of::<Matrix4>()) as isize;
+            gl::BindBuffer(gl::UNIFORM_BUFFER, ubo);
+            gl::BufferData(gl::UNIFORM_BUFFER, size, ptr::null(), gl::DYNAMIC_DRAW);
+            gl::BindBufferBase(gl::UNIFORM_BUFFER, 0, ubo);
+        } else {
+            ubo = slot.get();
+        }
+    });
+
+    gl::BindBuffer(gl::UNIFORM_BUFFER, ubo);
+    gl::BindBufferBase(gl::UNIFORM_BUFFER, 0, ubo);
+    let size = (MAX_JOINTS * size_of::<Matrix4>()) as isize;
+    gl::BufferSubData(
+        gl::UNIFORM_BUFFER,
+        0,
+        size,
+        padded.as_ptr() as *const c_void,
+    );
 }

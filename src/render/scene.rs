@@ -30,17 +30,23 @@ impl Scene {
             ..Default::default()
         };
         scene.nodes = g_scene.nodes().map(|g_node| g_node.index()).collect();
+        scene.update_transforms(root);
+        scene
+    }
 
-        // propagate transforms
+    pub fn update_transforms(&mut self, root: &mut Root) {
+        self.bounds = Aabb3::zero();
         let root_transform = Matrix4::identity();
-        for node_id in &scene.nodes {
+        for node_id in &self.nodes {
             let node = root.unsafe_get_node_mut(*node_id);
             node.update_transform(root, &root_transform);
-            node.update_bounds(root);
-            scene.bounds = scene.bounds.union(&node.bounds);
         }
-
-        scene
+        root.update_joint_matrices();
+        for node_id in &self.nodes {
+            let node = root.unsafe_get_node_mut(*node_id);
+            node.update_bounds(root);
+            self.bounds = self.bounds.union(&node.bounds);
+        }
     }
 
     // TODO: flatten draw call hierarchy (global Vec<Primitive>?)

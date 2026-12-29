@@ -1,5 +1,15 @@
 # Changelog
 
+## [Unreleased]
+### Added
+* glTF animations, including node TRS, morph target weights, STEP/LINEAR/CUBICSPLINE interpolation ([#3](https://github.com/bwasty/gltf-viewer/issues/3))
+* Skinning (`skins`, `JOINTS_0`, `WEIGHTS_0`)
+* Morph targets (`targets`, mesh/node `weights`)
+* `--animation` and `--time` CLI parameters; Space pauses playback, N cycles animations
+
+### Changed
+* upgrade `gltf` crate (0.15.2 -> 1.4.1)
+
 ## [0.4.1] - 2019-01-27
 ### Fixed
 * Ambiguous import compilation error with Rust 1.31 ([#55](https://github.com/bwasty/gltf-viewer/pull/55))
